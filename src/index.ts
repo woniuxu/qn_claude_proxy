@@ -415,6 +415,56 @@ app.all('/v1/messages', async (req, res) => {
     }
 });
 
+// --- Models Discovery Endpoint ---
+// Anthropic 客户端（如 Claude Desktop）会用 GET /v1/models 做模型发现/连接测试，
+// 透传给 chatnio 的 GET /v1/models（OpenAI 协议格式），再转成 Anthropic 协议的响应格式。
+app.all('/v1/models', async (req, res) => {
+    if (req.method === "OPTIONS") {
+        return handleOptions(res);
+    }
+
+    if (req.method !== "GET") {
+        return res.status(405).json({ error: "Method Not Allowed" });
+    }
+
+    const authHeader = (req.headers['authorization'] || req.headers['Authorization']) as string | undefined;
+    const bearerMatch = authHeader && authHeader.match(/^Bearer\s+(.+)$/i);
+    const apiKey = (bearerMatch && bearerMatch[1]) || (req.headers['x-api-key'] as string);
+    if (!apiKey) {
+        return res.status(401).json({ error: 'Missing API key. Provide Authorization: Bearer <key> or x-api-key header.' });
+    }
+
+    try {
+        const upstreamResponse = await fetch(`${env.OPENAI_BASE_URL}/models`, {
+            method: 'GET',
+            headers: {
+                Authorization: `Bearer ${apiKey}`,
+            },
+        });
+
+        if (!upstreamResponse.ok) {
+            const text = await upstreamResponse.text();
+            console.error(`[models] upstream error ${upstreamResponse.status}: ${text}`);
+            return res.status(upstreamResponse.status).json({ error: text || 'upstream error' });
+        }
+
+        const openaiList = await upstreamResponse.json() as { data?: Array<{ id: string; created?: number }> };
+
+        // OpenAI 格式 -> Anthropic 格式
+        const data = (openaiList.data || []).map(m => ({
+            type: 'model',
+            id: m.id,
+            display_name: m.id,
+            created_at: new Date((m.created || 0) * 1000).toISOString(),
+        }));
+
+        return res.json({ data, has_more: false });
+    } catch (e: any) {
+        console.error('Error processing /v1/models request:', e);
+        return res.status(500).json({ error: e.message });
+    }
+});
+
 // 健康检查端点
 app.get('/health', (req, res) => {
     res.json({ status: 'ok', timestamp: new Date().toISOString() });
