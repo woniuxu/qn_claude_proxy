@@ -749,12 +749,16 @@ export function convertClaudeToOpenAIRequest(
                 });
             }
 
-            // If we have structured content blocks (thinking or multiple text blocks), use array format
-            // Otherwise, use simple string format for backward compatibility
+            // 多个块、thinking，或 text 上带了 cache_control 时保持数组，避免字段被收成字符串后丢掉。
+            // 仅当单个纯 text 且没有 cache_control 时，才收成字符串以兼容旧格式。
             let content: string | OpenAIContentBlock[];
             if (contentBlocks.length === 0) {
                 content = '';
-            } else if (contentBlocks.length === 1 && contentBlocks[0].type === 'text') {
+            } else if (
+                contentBlocks.length === 1 &&
+                contentBlocks[0].type === 'text' &&
+                contentBlocks[0].cache_control === undefined
+            ) {
                 content = contentBlocks[0].text || '';
             } else {
                 content = contentBlocks;

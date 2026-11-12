@@ -393,4 +393,80 @@ let convertClaudeToOpenAIRequest;
         (0, vitest_1.expect)(result.model).toBe('gemini-3.0-pro-preview');
     });
 });
+(0, vitest_1.describe)('convertClaudeToOpenAIRequest - cache_control 透传', () => {
+    function makeRequest(messages) {
+        return {
+            model: 'claude-4.5-sonnet',
+            messages,
+            max_tokens: 2048,
+        };
+    }
+    (0, vitest_1.it)('assistant 只有一个 text 块时仍透传 cache_control', () => {
+        const cacheControl = { type: 'ephemeral', ttl: '5m' };
+        const request = makeRequest([
+            {
+                role: 'assistant',
+                content: [
+                    {
+                        type: 'text',
+                        text: '*Er stellt seine Tasse kurz ab',
+                        cache_control: cacheControl,
+                    },
+                ],
+            },
+        ]);
+        const result = convertClaudeToOpenAIRequest(request, 'claude-4.5-sonnet');
+        (0, vitest_1.expect)(result.messages[0]).toEqual({
+            role: 'assistant',
+            content: [
+                {
+                    type: 'text',
+                    text: '*Er stellt seine Tasse kurz ab',
+                    cache_control: cacheControl,
+                },
+            ],
+        });
+    });
+    (0, vitest_1.it)('user 的 text 块透传 cache_control', () => {
+        const cacheControl = { type: 'ephemeral', ttl: '5m' };
+        const request = makeRequest([
+            {
+                role: 'user',
+                content: [
+                    {
+                        type: 'text',
+                        text: 'Guten Morgen',
+                        cache_control: cacheControl,
+                    },
+                ],
+            },
+        ]);
+        const result = convertClaudeToOpenAIRequest(request, 'claude-4.5-sonnet');
+        (0, vitest_1.expect)(result.messages[0]).toEqual({
+            role: 'user',
+            content: [
+                {
+                    type: 'text',
+                    text: 'Guten Morgen',
+                    cache_control: cacheControl,
+                },
+            ],
+        });
+    });
+    (0, vitest_1.it)('assistant 单个 text 块没有 cache_control 时仍收成字符串', () => {
+        const request = makeRequest([
+            {
+                role: 'assistant',
+                content: [
+                    { type: 'text', text: 'hello' },
+                ],
+            },
+        ]);
+        const result = convertClaudeToOpenAIRequest(request, 'claude-4.5-sonnet');
+        (0, vitest_1.expect)(result.messages[0]).toEqual({
+            role: 'assistant',
+            content: 'hello',
+        });
+    });
+});
 //# sourceMappingURL=index.test.js.map

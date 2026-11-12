@@ -50,7 +50,7 @@ export interface ClaudeTextBlock {
 }
 type ClaudeContent = string | ClaudeTextBlock[];
 interface ClaudeMessage {
-    role: "user" | "assistant";
+    role: "user" | "assistant" | "system";
     content: ClaudeContent;
 }
 interface ClaudeOutputConfig {
@@ -160,6 +160,14 @@ interface OpenAIRequest {
         effort?: "low" | "medium" | "high" | "xhigh" | "max";
     };
 }
+type IncomingHeaders = Record<string, string | string[] | undefined>;
+/**
+ * Copy end-to-end request headers to the upstream request.
+ *
+ * Headers already set by the proxy are kept, and hop-by-hop/transport headers
+ * are left for fetch to manage. Header-name comparisons are case-insensitive.
+ */
+export declare function appendPassthroughHeaders(upstreamHeaders: Record<string, string>, incomingHeaders: IncomingHeaders): void;
 /**
  * 将 Claude 图片块转换为 OpenAI image_url 格式
  */

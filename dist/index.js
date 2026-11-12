@@ -17,6 +17,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.appendPassthroughHeaders = appendPassthroughHeaders;
 exports.convertImageBlockToOpenAI = convertImageBlockToOpenAI;
 exports.convertClaudeToOpenAIRequest = convertClaudeToOpenAIRequest;
 const express_1 = __importDefault(require("express"));
@@ -48,6 +49,50 @@ function stringifyForDebug(value) {
     catch (error) {
         const errorMessage = error instanceof Error ? error.message : String(error);
         return `{"_debug_error":"failed_to_stringify","message":"${errorMessage}"}`;
+    }
+}
+/**
+ * Copy end-to-end request headers to the upstream request.
+ *
+ * Headers already set by the proxy are kept, and hop-by-hop/transport headers
+ * are left for fetch to manage. Header-name comparisons are case-insensitive.
+ */
+function appendPassthroughHeaders(upstreamHeaders, incomingHeaders) {
+    const connectionTokens = new Set();
+    const connectionHeader = incomingHeaders.connection;
+    const connectionValues = Array.isArray(connectionHeader) ? connectionHeader : [connectionHeader];
+    for (const value of connectionValues) {
+        if (!value)
+            continue;
+        for (const token of value.split(',')) {
+            const normalized = token.trim().toLowerCase();
+            if (normalized)
+                connectionTokens.add(normalized);
+        }
+    }
+    const skippedHeaders = new Set([
+        'host',
+        'content-length',
+        'connection',
+        'keep-alive',
+        'proxy-authenticate',
+        'proxy-authorization',
+        'proxy-connection',
+        'te',
+        'trailer',
+        'transfer-encoding',
+        'upgrade',
+        ...connectionTokens,
+    ]);
+    const existingHeaders = new Set(Object.keys(upstreamHeaders).map(key => key.toLowerCase()));
+    for (const [key, value] of Object.entries(incomingHeaders)) {
+        if (value === undefined)
+            continue;
+        const lower = key.toLowerCase();
+        if (skippedHeaders.has(lower) || existingHeaders.has(lower))
+            continue;
+        upstreamHeaders[key] = Array.isArray(value) ? value.join(', ') : value;
+        existingHeaders.add(lower);
     }
 }
 // 中间件
@@ -122,23 +167,8 @@ app.all('/v1/messages', async (req, res) => {
         if (refererHeader) {
             upstreamHeaders['Referer'] = Array.isArray(refererHeader) ? refererHeader[0] : refererHeader;
         }
-        // 透传用户请求的其他 header 到上游（不覆盖已设置的）
-        const skipKeys = new Set(['host', 'content-length', 'content-type', 'authorization', 'connection']);
-        const passthroughPrefixes = ['x-'];
-        const passthroughNames = ['accept', 'accept-language', 'accept-encoding'];
-        for (const [key, value] of Object.entries(req.headers)) {
-            if (value === undefined)
-                continue;
-            const lower = key.toLowerCase();
-            if (skipKeys.has(lower))
-                continue;
-            if (upstreamHeaders[lower] !== undefined)
-                continue;
-            const valueStr = Array.isArray(value) ? value[0] : value;
-            if (passthroughNames.includes(lower) || passthroughPrefixes.some(p => lower.startsWith(p))) {
-                upstreamHeaders[key] = valueStr;
-            }
-        }
+        // 默认透传所有端到端 header；代理已重建的 header 和逐跳 header 除外。
+        appendPassthroughHeaders(upstreamHeaders, req.headers);
         if (DEBUG_UPSTREAM_IO) {
             const debugRequestLog = {
                 url: `${target.baseUrl}/chat/completions`,
@@ -520,13 +550,15 @@ function convertClaudeToOpenAIRequest(claudeRequest, modelName) {
                     }
                 });
             }
-            // If we have structured content blocks (thinking or multiple text blocks), use array format
-            // Otherwise, use simple string format for backward compatibility
+            // 多个块、thinking，或 text 上带了 cache_control 时保持数组，避免字段被收成字符串后丢掉。
+            // 仅当单个纯 text 且没有 cache_control 时，才收成字符串以兼容旧格式。
             let content;
             if (contentBlocks.length === 0) {
                 content = '';
             }
-            else if (contentBlocks.length === 1 && contentBlocks[0].type === 'text') {
+            else if (contentBlocks.length === 1 &&
+                contentBlocks[0].type === 'text' &&
+                contentBlocks[0].cache_control === undefined) {
                 content = contentBlocks[0].text || '';
             }
             else {
@@ -537,6 +569,31 @@ function convertClaudeToOpenAIRequest(claudeRequest, modelName) {
                 assistantMessage.tool_calls = toolCalls;
             }
             openaiMessages.push(assistantMessage);
+        }
+        else if (message.role === 'system') {
+            // messages 内的 system 与顶层 system 一并保留，按出现顺序追加
+            if (Array.isArray(message.content)) {
+                const mappedContent = message.content.map((block) => {
+                    if (block.type === 'text') {
+                        const base = {
+                            type: 'text',
+                            text: block.text,
+                        };
+                        if (block.cache_control !== undefined) {
+                            base.cache_control = block.cache_control;
+                        }
+                        return base;
+                    }
+                    return block;
+                });
+                openaiMessages.push({
+                    role: 'system',
+                    content: mappedContent,
+                });
+            }
+            else {
+                openaiMessages.push({ role: 'system', content: message.content });
+            }
         }
     }
     const openaiRequest = {
