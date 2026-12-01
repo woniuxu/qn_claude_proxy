@@ -277,7 +277,10 @@ app.all('/v1/messages', async (req, res) => {
     }
 
     try {
-        const claudeRequest: ClaudeMessagesRequest = req.body;
+        let claudeRequest: ClaudeMessagesRequest | undefined = req.body;
+        if (!claudeRequest || typeof claudeRequest !== 'object') {
+            return res.status(400).json({ error: 'invalid request body' });
+        }
 
         // --- Configuration Selection ---
         let targetApiKey = apiKey;
@@ -294,7 +297,9 @@ app.all('/v1/messages', async (req, res) => {
             apiKey: targetApiKey,
         };
 
-        const openaiRequest = convertClaudeToOpenAIRequest(claudeRequest, target.modelName);
+        let openaiRequest: OpenAIRequest | undefined = convertClaudeToOpenAIRequest(claudeRequest, target.modelName);
+        const requestModel = claudeRequest.model;
+        const requestStream = !!claudeRequest.stream;
         // console.log(`openaiRequest: ${JSON.stringify(openaiRequest)}`);
         // console.log(`target.baseUrl: ${target.baseUrl}`);
         // console.log(`target.apiKey: ${target.apiKey}`);
@@ -354,11 +359,19 @@ app.all('/v1/messages', async (req, res) => {
         //     console.error('[DEBUG] Failed to write debug log:', err);
         // });
 
+        // 序列化后立刻丢掉解析对象。流式生成要等很久，req.body 会随请求活到结束，
+        // 不丢掉的话每条长请求都把整份对话留在 4GB 堆里。
+        let upstreamBody: string | undefined = JSON.stringify(openaiRequest);
+        openaiRequest = undefined;
+        claudeRequest = undefined;
+        req.body = undefined;
+
         const openaiApiResponse = await fetch(`${target.baseUrl}/chat/completions`, {
             method: "POST",
             headers: upstreamHeaders,
-            body: JSON.stringify(openaiRequest),
+            body: upstreamBody,
         });
+        upstreamBody = undefined;
 
         if (!openaiApiResponse.ok) {
             const errorBody = await openaiApiResponse.text();
@@ -371,9 +384,9 @@ app.all('/v1/messages', async (req, res) => {
             res.setHeader('http_x_reqid', reqIdHeader);
         }
 
-        if (claudeRequest.stream) {
+        if (requestStream) {
             const transformStream = new TransformStream({
-                transform: streamTransformer(claudeRequest.model, DEBUG_UPSTREAM_IO),
+                transform: streamTransformer(requestModel, DEBUG_UPSTREAM_IO),
             });
 
             res.setHeader('Content-Type', 'text/event-stream');
@@ -406,7 +419,7 @@ app.all('/v1/messages', async (req, res) => {
             if (DEBUG_UPSTREAM_IO) {
                 console.log(`[upstream][response][non-stream] ${stringifyForDebug(openaiResponse)}`);
             }
-            const claudeResponse = convertOpenAIToClaudeResponse(openaiResponse, claudeRequest.model);
+            const claudeResponse = convertOpenAIToClaudeResponse(openaiResponse, requestModel);
             return res.json(claudeResponse);
         }
     } catch (e: any) {
