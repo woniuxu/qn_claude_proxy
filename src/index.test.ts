@@ -403,6 +403,50 @@ describe('convertClaudeToOpenAIRequest - cache_control 透传', () => {
         };
     }
 
+    it.each([false, true])('只在指定工具上保留 cache_control 和 TTL（stream=%s）', (stream) => {
+        const cacheControl = { type: 'ephemeral', ttl: '1h' } as const;
+        const content = [{ type: 'text', text: 'hello', cache_control: { type: 'ephemeral' } }];
+        const parameters = { type: 'object', properties: { city: { type: 'string' } } };
+        const request = {
+            ...makeRequest([{ role: 'user', content }]),
+            stream,
+            tools: [
+                { name: 'first', description: 'First tool', input_schema: { type: 'object' } },
+                {
+                    name: 'lookup',
+                    description: 'Look up a city',
+                    input_schema: { ...parameters, additionalProperties: false },
+                    cache_control: cacheControl,
+                },
+            ],
+        };
+
+        const result = convertClaudeToOpenAIRequest(request, request.model);
+
+        expect(result.tools).toStrictEqual([
+            {
+                type: 'function',
+                function: { name: 'first', description: 'First tool', parameters: { type: 'object' } },
+            },
+            {
+                type: 'function',
+                function: { name: 'lookup', description: 'Look up a city', parameters },
+                cache_control: cacheControl,
+            },
+        ]);
+        expect(result.messages[0].content).toEqual(content);
+    });
+
+    it('工具断点未指定 TTL 时不补默认值', () => {
+        const request = makeRequest([{ role: 'user', content: 'hello' }]);
+        const result = convertClaudeToOpenAIRequest({
+            ...request,
+            tools: [{ name: 'lookup', input_schema: { type: 'object' }, cache_control: { type: 'ephemeral' } }],
+        }, request.model);
+
+        expect(result.tools?.[0].cache_control).toStrictEqual({ type: 'ephemeral' });
+    });
+
     it('assistant 只有一个 text 块时仍透传 cache_control', () => {
         const cacheControl = { type: 'ephemeral', ttl: '5m' };
         const request = makeRequest([

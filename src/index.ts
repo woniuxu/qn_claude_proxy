@@ -38,10 +38,16 @@ export interface Env {
 
 // --- Claude API Types ---
 
+interface ToolCacheControl {
+    type: "ephemeral";
+    ttl?: "5m" | "1h";
+}
+
 interface ClaudeTool {
     name: string;
     description?: string;
     input_schema: any;
+    cache_control?: ToolCacheControl;
 }
 
 // 扩展 Claude 文本块，支持 cache_control 之类的附加控制字段
@@ -149,7 +155,7 @@ interface OpenAIRequest {
     top_p?: number;
     stop?: string[];
     stream?: boolean;
-    tools?: Array<{ type: "function"; function: any }>;
+    tools?: Array<{ type: "function"; function: any; cache_control?: ToolCacheControl }>;
     tool_choice?: "auto" | "required" | "none" | { type: "function"; function: { name: string } };
     stream_options?: { include_usage: boolean };
     thinking?: {
@@ -856,6 +862,7 @@ export function convertClaudeToOpenAIRequest(
                     description: tool.description,
                     parameters: cleanedParameters,
                 },
+                ...(tool.cache_control !== undefined && { cache_control: tool.cache_control }),
             };
         });
     }
